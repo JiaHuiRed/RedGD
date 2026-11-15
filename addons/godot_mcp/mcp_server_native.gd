@@ -234,8 +234,9 @@ func _exit_tree() -> void:
 		_main_panel.queue_free()
 		_main_panel = null
 
-	# Remove MCPRuntimeProbe autoload on plugin exit
-	_remove_runtime_probe_autoload()
+	# MCPRuntimeProbe autoload 注册后常驻：不再随插件退出移除，避免每次启停
+	# 编辑器都重写 project.godot（工作区恒为 M）。卸载插件后若残留该 autoload，
+	# 手动移掉 project.godot 里的 autoload/MCPRuntimeProbe 即可。
 
 	if _debugger_bridge:
 		remove_debugger_plugin(_debugger_bridge)
@@ -525,13 +526,6 @@ func _ensure_runtime_probe_autoload() -> void:
 		ProjectSettings.set_setting(autoload_key, autoload_path)
 		ProjectSettings.save()
 		_log_info("MCPRuntimeProbe autoload registered")
-
-func _remove_runtime_probe_autoload() -> void:
-	var autoload_key: String = "autoload/MCPRuntimeProbe"
-	if ProjectSettings.has_setting(autoload_key):
-		ProjectSettings.clear(autoload_key)
-		ProjectSettings.save()
-		_log_info("MCPRuntimeProbe autoload removed")
 
 func _get_tools_count() -> int:
 	if not _native_server:
