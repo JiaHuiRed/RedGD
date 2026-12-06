@@ -150,3 +150,11 @@ This fork (`RedGD`) is maintained by **JiaHuiRed**.
 ---
 
 Godot MCP Native is a community plugin and is not officially affiliated with Godot Engine, Anthropic or any MCP client vendor.
+
+### Local stdio launch
+
+For strict MCP clients, copy the updated stdio config from the plugin panel, or
+run `python3 addons/godot_mcp/redgd_stdio.py --godot godot --path /path/to/project`
+(Python 3.8+). The relay keeps Godot logs on stderr and JSON-RPC on stdout. Incoming
+UTF-8 JSON-RPC lines are limited to 4 MiB. Add `--rendered` with a display for game
+screenshots. HTTP/SSE does not require Python.

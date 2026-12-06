@@ -20,7 +20,7 @@ Drive the Godot editor itself: run/stop the project, inspect editor state, selec
 | Tool | Tier | Description |
 | --- | --- | --- |
 | `get_editor_state` | core | Get the current state of the Godot editor, including active scene and selection info. |
-| `run_project` | core | Run the current project or a specific scene. Launches the game in play mode. |
+| `run_project` | core | Run the current project or a specific scene. Use `window_mode: "standalone"` to open a separate game window on a display; the editor preference is restored afterward. |
 | `stop_project` | core | Stop the currently running project and return to editor mode. |
 | `execute_editor_script` | core | Execute a script in the editor with access to editor APIs. Guarded by the script sandbox (see note below). |
 

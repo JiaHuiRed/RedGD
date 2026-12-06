@@ -1480,12 +1480,19 @@ func _resolve_node_path(editor_interface: EditorInterface, path: String) -> Node
 	var edited_scene: Node = editor_interface.get_edited_scene_root()
 	if not edited_scene:
 		return null
-	if path == str(edited_scene.get_path()) or path == "/root/" + edited_scene.name:
+	var friendly_root: String = "/root/" + edited_scene.name
+	var editor_root: String = str(edited_scene.get_path())
+	if path in ["/root", ".", friendly_root, editor_root]:
 		return edited_scene
-	if path.begins_with("/root/" + edited_scene.name + "/"):
-		var relative: String = path.substr(("/root/" + edited_scene.name + "/").length())
-		return edited_scene.get_node_or_null(relative)
-	return edited_scene.get_node_or_null(path)
+	var relative: String = path
+	if path.begins_with(friendly_root + "/"):
+		relative = path.substr(friendly_root.length() + 1)
+	elif path.begins_with(editor_root + "/"):
+		relative = path.substr(editor_root.length() + 1)
+	elif path.begins_with("/"):
+		return null
+	var node: Node = edited_scene.get_node_or_null(relative)
+	return node if node != null and edited_scene.is_ancestor_of(node) else null
 
 # 辅助函数：获取脚本模板
 func _get_script_template(template_name: String) -> String:
@@ -2085,8 +2092,21 @@ func _tool_attach_script(params: Dictionary) -> Dictionary:
 	if not script_res:
 		return {"error": "Failed to load script: " + script_path}
 
-	target_node.set_script(script_res)
-	editor_interface.get_resource_filesystem().scan()
+	var scene: Node = editor_interface.get_edited_scene_root()
+	if target_node != scene and target_node.owner != scene:
+		return {"error": "Node is not owned by the edited scene; attach the script in its source scene."}
+	var script_type: StringName = script_res.get_instance_base_type()
+	if script_type.is_empty() or not target_node.is_class(script_type):
+		return {"error": "Script base type is incompatible with node type: " + target_node.get_class()}
+	if old_script != script_res:
+		var history: EditorUndoRedoManager = editor_interface.get_editor_undo_redo()
+		history.create_action("Attach Script", UndoRedo.MERGE_DISABLE, scene)
+		history.add_do_method(target_node, "set_script", script_res)
+		history.add_undo_method(target_node, "set_script", old_script)
+		history.commit_action()
+		if target_node.get_script() != script_res:
+			return {"error": "Godot did not attach the script to the target node."}
+		editor_interface.mark_scene_as_unsaved()
 
 	return {
 		"status": "success",

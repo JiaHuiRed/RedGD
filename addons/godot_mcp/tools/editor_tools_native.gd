@@ -217,6 +217,11 @@ func _register_run_project(server_core: RefCounted) -> void:
 				"type": "string",
 				"description": "Optional path to a specific scene to run. If not provided, runs the main scene."
 			},
+			"window_mode": {
+				"type": "string", "enum": ["editor_default", "standalone"],
+				"default": "editor_default",
+				"description": "Use editor preferences, or launch this game in a separate window."
+			},
 			"allow_window": {
 				"type": "boolean",
 				"description": "Allow this call to open or control the runtime window when Vibe Coding mode is enabled.",
@@ -265,10 +270,25 @@ func _tool_run_project(params: Dictionary) -> Dictionary:
 
 	var scene_path: String = params.get("scene_path", "")
 	var played_scene: String = ""
+	if not scene_path.is_empty() and not FileAccess.file_exists(scene_path):
+		return {"error": "Scene file not found: " + scene_path}
+	var window_mode: String = params.get("window_mode", "editor_default")
+	if window_mode not in ["editor_default", "standalone"]:
+		return {"error": "Unsupported window_mode: " + window_mode}
+	var settings: EditorSettings = editor_interface.get_editor_settings()
+	var embed_key: String = "run/window_placement/game_embed_mode"
+	var override_embed: bool = window_mode == "standalone"
+	if override_embed and (settings == null or not settings.has_setting(embed_key)):
+		return {"error": "The editor does not expose standalone game window settings."}
+	if override_embed and DisplayServer.get_name() == "headless":
+		return {"error": "Standalone play requires a display. Start the RedGD relay with --rendered."}
+	var previous_embed: Variant = null
+	if override_embed:
+		previous_embed = settings.get_setting(embed_key)
+		# Godot's -1 enum entry is 'Disabled' (a separate game window).
+		settings.set_setting(embed_key, -1)
 
 	if not scene_path.is_empty():
-		if not FileAccess.file_exists(scene_path):
-			return {"error": "Scene file not found: " + scene_path}
 		played_scene = scene_path
 		editor_interface.play_custom_scene(scene_path)
 	else:
@@ -294,6 +314,8 @@ func _tool_run_project(params: Dictionary) -> Dictionary:
 			await tree.process_frame
 		else:
 			break
+	if override_embed:
+		settings.set_setting(embed_key, previous_embed)
 	if not connected:
 		return {
 			"status": "error",

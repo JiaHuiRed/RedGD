@@ -48,8 +48,8 @@ Debug edit-time logs and debugger sessions, then inspect and control a running g
 | `call_runtime_node_method` | advanced | Call a method on a node in the running game. |
 | `evaluate_runtime_expression` | advanced | Evaluate an expression in the running game context. Guarded by the script sandbox under STRICT security. |
 | `await_runtime_condition` | advanced | Wait for a condition to be true in the running game. |
-| `assert_runtime_condition` | advanced | Assert a condition in the running game. |
-| `play_and_verify` | advanced | Drive the running game through a scripted sequence of input steps (with optional waits and screenshots), then evaluate a batch of runtime assertions, returning a single pass/fail report. Set deterministic=true to make per-step 'wait_frames' advance an exact number of physics frames inside the game (frame-stepped, fps-independent and reproducible) instead of a wall-clock approximation; combine with 'sample' to record a frame-indexed trajectory and per-label 'metrics' (min/max/first/last/delta/peak frame+time) for measuring game feel, and assert on them via {metric, aggregate, operator, expected}. Runtime errors the game emits during the run are captured via the debugger bridge and (by default) fail the report. Requires the game to be running with the runtime probe installed. |
+| `assert_runtime_condition` | advanced | Assert a condition in the running game. Numeric string comparisons treat `7` and `7.0` alike. |
+| `play_and_verify` | advanced | Drive the running game through a scripted sequence of input steps (with optional waits and screenshots), then evaluate a batch of runtime assertions, returning a single pass/fail report. Set deterministic=true to make per-step 'wait_frames' advance an exact number of physics frames inside the game (frame-stepped, fps-independent and reproducible) instead of a wall-clock approximation; combine with 'sample' to record a frame-indexed trajectory and per-label 'metrics' (min/max/first/last/delta/peak frame+time) for measuring game feel, and assert on them via {metric, aggregate, operator, expected}. Runtime errors the game emits during the run are captured via the debugger bridge and (by default) fail the report. Requires the runtime probe. Optional `launch` starts and stops a specific scene; optional `spawn` places the actor at a marker before stepping. |
 | `assert_performance_budget` | advanced | Performance budget gate: capture a runtime performance snapshot from the running game and check it against a budget, returning a pass/fail verdict plus a per-metric breakdown. Budget keys: min_fps, max_frame_time_ms, max_physics_frame_time_ms, max_object_count, max_resource_count, max_rendered_objects, max_memory_mb, max_node_count (define only the ones to enforce). min_* checks actual >= limit; max_* checks actual <= limit. Pass an explicit 'snapshot' object to evaluate a previously captured snapshot instead of querying the game. Requires the game to be running with the runtime probe installed (unless 'snapshot' is supplied). |
 | `assert_no_runtime_errors` | advanced | Runtime-error hard gate: scan the categorized debugger output captured from the running game and fail if any error events are present. By default it inspects the 'stderr' category; pass 'categories' to widen or narrow it, and 'since_sequence' to only consider events newer than a previously recorded sequence number (so you can gate a specific window of a run). Returns passed=false with the captured error events when any are found. |
 | `get_debug_threads` | advanced | Return DAP-style debugger threads visible from the active Godot debug session. |
@@ -97,3 +97,16 @@ Debug edit-time logs and debugger sessions, then inspect and control a running g
 | `get_runtime_audio_bus` | advanced | Get an audio bus in the running game. |
 | `update_runtime_audio_bus` | advanced | Update an audio bus in the running game. |
 | `get_runtime_screenshot` | advanced | Take a screenshot of the running game. |
+
+
+### Scene verification from an idle editor
+
+Install the runtime probe once in the project, then call `play_and_verify` with
+`launch: {scene_path, allow_window: true}`. The default launch uses a standalone
+window on a rendered editor (`redgd_stdio.py --rendered`). Optional
+`spawn: {actor_path, marker_path}` places an actor at a matching Marker2D/Marker3D
+inside that scene before input steps. This only places the actor; use the game's
+own scene entry for story flags or custom spawn initialization. Set screenshots
+on the desired steps, and use assertions to verify gameplay. The tool stops
+only a game it launched, unless `launch.keep_running` is true. Omit `launch`
+to work with the current session as before.

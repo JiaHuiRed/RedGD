@@ -24,7 +24,7 @@ Read, create, modify, validate and search project scripts. The category supports
 | `create_script` | core | Create a new GDScript file with optional template. GDScript files are complete programs, not resource files. |
 | `modify_script` | core | Modify the content of an existing GDScript file. Can replace entire content or specific lines. |
 | `get_current_script` | core | Get the currently edited script in the Godot editor. |
-| `attach_script` | core | Attach a script to a node. |
+| `attach_script` | core | Attach a compatible script to a scene-owned node using UndoRedo. `/root` refers to the edited scene root; use `save_scene` to persist changes. |
 | `execute_script` | core | Execute a script in the editor context. Guarded by the script sandbox under STRICT security (both the multi-line and single-line expression paths). |
 
 ### Script-Advanced (10 advanced)

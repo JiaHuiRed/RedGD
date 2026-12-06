@@ -55,3 +55,11 @@ godot --editor --path /path/to/project -- --mcp-server --mcp-port=9080
 ## 许可证
 
 MIT。详见 [LICENSE](../../LICENSE)。
+
+### 本地 stdio 启动
+
+严格 MCP 客户端请使用插件面板中的新版 stdio 配置，或用 Python 3.8+ 启动
+`python addons/godot_mcp/redgd_stdio.py --godot godot --path /项目路径`。
+Godot 的启动和编辑器日志走 stderr，stdout 只输出 JSON-RPC。请求按 UTF-8
+换行分帧，单行上限 4 MiB；需要实机截图时加 `--rendered`，并提供可用显示环境。
+HTTP/SSE 模式不需要 Python。

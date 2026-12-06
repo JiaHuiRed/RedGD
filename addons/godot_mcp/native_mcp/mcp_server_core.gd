@@ -1017,10 +1017,8 @@ func register_prompt(name: String, description: String,
 # ============================================================================
 
 func _send_response(response: Dictionary, context: Variant = null) -> void:
-	var json_string: String = JSON.stringify(response)
-	
 	if _transport_type == TransportType.TRANSPORT_STDIO:
-		print(json_string)
+		_transport.send_raw_message(response)
 	elif _transport_type == TransportType.TRANSPORT_HTTP:
 		_transport.send_response(response, context)
 	

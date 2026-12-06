@@ -52,7 +52,7 @@
   "delete_node": "Delete a node from the Godot scene tree. This operation is destructive and cannot be undone.",
   "update_node_property": "Update a property of a specific node. Supports common property types with automatic type conversion.",
   "batch_update_node_properties": "Update multiple node properties inside one editor UndoRedo action. Useful for transaction-style scene edits that should undo in a single step.",
-  "batch_scene_node_edits": "Apply multiple create/delete scene node edits inside one editor UndoRedo action so the full structure change undoes in a single step.",
+  "batch_scene_node_edits": "Apply ordered create/delete/rename/move scene edits in one Editor UndoRedo action; later operations may reference earlier paths.",
   "batch_get_node_properties": "Read the properties of multiple nodes in a single call. Returns one result entry per requested node path, reducing round trips when inspecting several nodes.",
   "batch_connect_signals": "Connect multiple node signals in a single call. Returns one result entry per requested connection, reducing round trips when wiring several signals.",
   "get_node_properties": "Get all properties of a specific node in the scene tree.",

@@ -73,6 +73,8 @@ func _capture_mcp_message(message: String, data: Array) -> bool:
 			return _handle_create_node(data)
 		"delete_node":
 			return _handle_delete_node(data)
+		"place_at_marker":
+			return _handle_place_at_marker(data)
 		"set_node_property":
 			return _handle_set_node_property(data)
 		"call_node_method":
@@ -257,6 +259,34 @@ func _serialize_properties(node: Node) -> Dictionary:
 			_:
 				properties[name] = _serialize_value(value)
 	return properties
+
+func _handle_place_at_marker(data: Array) -> bool:
+	var scene: Node = get_tree().current_scene
+	var actor: Node = _resolve_target_node(str(data[0])) if data.size() == 2 else null
+	var marker: Node = _resolve_target_node(str(data[1])) if data.size() == 2 else null
+	if scene == null or actor == null or marker == null or actor == marker \
+			or not scene.is_ancestor_of(actor) or not scene.is_ancestor_of(marker):
+		EngineDebugger.send_message("mcp:error", [{"message": "Spawn requires an actor and a marker in the current scene."}])
+		return true
+	var position: Variant
+	if actor is Node3D and marker is Marker3D:
+		actor.global_position = marker.global_position
+		if actor is CharacterBody3D:
+			actor.velocity = Vector3.ZERO
+		position = actor.global_position
+	elif actor is Node2D and marker is Marker2D:
+		actor.global_position = marker.global_position
+		if actor is CharacterBody2D:
+			actor.velocity = Vector2.ZERO
+		position = actor.global_position
+	else:
+		EngineDebugger.send_message("mcp:error", [{"message": "Spawn requires a Marker2D or Marker3D matching the actor's dimension."}])
+		return true
+	EngineDebugger.send_message("mcp:actor_spawned", [{
+		"actor_path": data[0], "marker_path": data[1],
+		"position": _serialize_value(position),
+	}])
+	return true
 
 func _handle_set_node_property(data: Array) -> bool:
 	if data.size() < 3:

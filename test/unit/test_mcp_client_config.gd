@@ -37,23 +37,18 @@ func test_http_config_with_token_adds_bearer_header():
 	assert_true(server.has("headers"), "Auth token should add headers")
 	assert_eq(server["headers"]["Authorization"], "Bearer secret123", "Header should be a Bearer token")
 
-func test_stdio_config_contains_launch_flags():
+func test_stdio_config_uses_clean_stdout_relay():
 	var text: String = MCPClientConfigScript.stdio_config("/usr/bin/godot", "/home/dev/project")
-	var data: Dictionary = _parse(text)
-	var server: Dictionary = data["mcpServers"]["godot-mcp"]
-	assert_eq(server["command"], "/usr/bin/godot", "command should be the godot executable")
-	var args: Array = server["args"]
-	assert_true("--editor" in args, "args must include --editor so the EditorPlugin loads and detects --mcp-server")
-	assert_true("--mcp-server" in args, "args should enable MCP server mode")
-	assert_true("--mcp-transport=stdio" in args, "args should select stdio transport")
-	assert_true("/home/dev/project" in args, "args should include the project path")
+	var server: Dictionary = _parse(text)["mcpServers"]["godot-mcp"]
+	assert_eq(server["command"], "python" if OS.get_name() == "Windows" else "python3")
+	assert_eq(server["args"], ["/home/dev/project/addons/godot_mcp/redgd_stdio.py",
+		"--godot", "/usr/bin/godot", "--path", "/home/dev/project"])
 
 func test_stdio_config_uses_placeholders_when_empty():
 	var text: String = MCPClientConfigScript.stdio_config("", "")
-	var data: Dictionary = _parse(text)
-	var server: Dictionary = data["mcpServers"]["godot-mcp"]
-	assert_eq(server["command"], "godot", "Empty executable should fall back to 'godot'")
-	assert_true("/absolute/path/to/your/godot/project" in server["args"], "Empty project path should use a placeholder")
+	var server: Dictionary = _parse(text)["mcpServers"]["godot-mcp"]
+	assert_true("godot" in server["args"], "Empty executable should fall back to godot")
+	assert_true("/absolute/path/to/your/godot/project" in server["args"])
 
 func test_remote_http_config_appends_mcp_to_base_url():
 	var text: String = MCPClientConfigScript.remote_http_config("https://abc.trycloudflare.com")

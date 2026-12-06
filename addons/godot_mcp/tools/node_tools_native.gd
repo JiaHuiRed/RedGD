@@ -524,7 +524,7 @@ func _get_type_name(type_id: int) -> String:
 func _register_batch_scene_node_edits(server_core: RefCounted) -> void:
 	server_core.register_tool(
 		"batch_scene_node_edits",
-		"Apply multiple create/delete scene node edits inside one editor UndoRedo action so the full structure change undoes in a single step.",
+		"Apply ordered create/delete/rename/move scene edits in one UndoRedo action. Later operations can target paths created or changed earlier in the batch.",
 		{
 			"type": "object",
 			"properties": {
@@ -534,7 +534,7 @@ func _register_batch_scene_node_edits(server_core: RefCounted) -> void:
 				},
 				"operations": {
 					"type": "array",
-					"description": "Ordered create/delete operations to apply in one transaction.",
+					"description": "Ordered create/delete/rename/move operations. Paths refer to the state after preceding operations.",
 					"items": {
 						"type": "object",
 						"properties": {
@@ -568,215 +568,199 @@ func _register_batch_scene_node_edits(server_core: RefCounted) -> void:
 	)
 
 func _tool_batch_scene_node_edits(params: Dictionary) -> Dictionary:
-	var operations: Array = params.get("operations", [])
-	if operations.is_empty():
+	var operations: Variant = params.get("operations", [])
+	if not operations is Array or operations.is_empty():
 		return {"error": "Missing required parameter: operations"}
-
-	var editor_interface: EditorInterface = _get_editor_interface()
-	if not editor_interface:
-		return {"error": "Editor interface not available"}
-
-	var scene_root: Node = _get_user_scene_root()
-	if not scene_root:
+	var editor: EditorInterface = _get_editor_interface()
+	var scene: Node = _get_user_scene_root()
+	if not editor or not scene:
 		return {"error": "No scene is currently open"}
-
-	var prepared_operations: Array = []
-	for operation in operations:
-		if not (operation is Dictionary):
-			return {"error": "Each operation entry must be an object"}
-		var operation_type: String = str(operation.get("type", "")).strip_edges().to_lower()
-		match operation_type:
-			"create":
-				var parent_path: String = str(operation.get("parent_path", ""))
-				var node_type: String = str(operation.get("node_type", "Node"))
-				var node_name: String = str(operation.get("node_name", "NewNode"))
-				if parent_path.is_empty() or node_name.is_empty():
-					return {"error": "Create operations require parent_path and node_name"}
-				var parent_node: Node = _resolve_node_path(parent_path)
-				if not parent_node:
-					if parent_path == "/root":
-						parent_node = scene_root
-					else:
-						return {"error": "Parent node not found: " + parent_path}
-				var type_error: String = _node_type_error(node_type)
-				if not type_error.is_empty():
-					return {"error": type_error}
-				var new_instance: Variant = ClassDB.instantiate(node_type)
-				if not (new_instance is Node):
-					if new_instance is Object and not (new_instance is RefCounted):
-						(new_instance as Object).free()
-					return {"error": "Failed to instantiate node type '%s' as a Node." % node_type}
-				var new_node: Node = new_instance
-				new_node.name = node_name
-				new_node.owner = scene_root
-				prepared_operations.append({
-					"type": "create",
-					"parent": parent_node,
-					"parent_path": parent_path,
-					"node": new_node,
-					"node_type": node_type,
-					"node_name": node_name
-				})
-			"delete":
-				var node_path: String = str(operation.get("node_path", ""))
-				if node_path.is_empty():
-					return {"error": "Delete operations require node_path"}
-				var target_node: Node = _resolve_node_path(node_path)
-				if not target_node:
-					return {"error": "Node not found: " + node_path}
-				var parent: Node = target_node.get_parent()
-				if not parent:
-					return {"error": "Cannot delete scene root"}
-				var node_index: int = target_node.get_index()
-				var duplicated: Node = target_node.duplicate()
-				if duplicated:
-					duplicated.owner = target_node.owner
-				prepared_operations.append({
-					"type": "delete",
-					"node_path": node_path,
-					"parent": parent,
-					"node": target_node,
-					"node_snapshot": duplicated,
-					"node_owner": target_node.owner,
-					"node_name": String(target_node.name),
-					"node_type": target_node.get_class(),
-					"node_index": node_index
-				})
-			"rename":
-				var rename_node_path: String = str(operation.get("node_path", ""))
-				var new_name: String = str(operation.get("new_name", "")).strip_edges()
-				if rename_node_path.is_empty() or new_name.is_empty():
-					return {"error": "Rename operations require node_path and new_name"}
-				var rename_target: Node = _resolve_node_path(rename_node_path)
-				if not rename_target:
-					return {"error": "Node not found: " + rename_node_path}
-				var old_name: String = str(rename_target.name)
-				var rename_parent: Node = rename_target.get_parent()
-				if rename_parent and old_name != new_name and rename_parent.has_node(new_name):
-					return {"error": "Name '" + new_name + "' already exists in parent"}
-				prepared_operations.append({
-					"type": "rename",
-					"node_path": rename_node_path,
-					"node": rename_target,
-					"old_name": old_name,
-					"new_name": new_name,
-					"node_type": rename_target.get_class()
-				})
-			"move":
-				var move_node_path: String = str(operation.get("node_path", ""))
-				var new_parent_path: String = str(operation.get("new_parent_path", ""))
-				var keep_global_transform: bool = bool(operation.get("keep_global_transform", true))
-				if move_node_path.is_empty() or new_parent_path.is_empty():
-					return {"error": "Move operations require node_path and new_parent_path"}
-				var move_target: Node = _resolve_node_path(move_node_path)
-				if not move_target:
-					return {"error": "Node not found: " + move_node_path}
-				var old_parent: Node = move_target.get_parent()
-				if not old_parent:
-					return {"error": "Cannot move scene root"}
-				var move_parent: Node = _resolve_node_path(new_parent_path)
-				if not move_parent:
-					if new_parent_path == "/root":
-						move_parent = scene_root
-					else:
-						return {"error": "New parent not found: " + new_parent_path}
-				if move_target == move_parent:
-					return {"error": "Cannot move node to itself"}
-				if move_target.is_ancestor_of(move_parent):
-					return {"error": "Cannot move node to its own descendant"}
-				prepared_operations.append({
-					"type": "move",
-					"node_path": move_node_path,
-					"node": move_target,
-					"old_parent": old_parent,
-					"new_parent": move_parent,
-					"new_parent_path": new_parent_path,
-					"keep_global_transform": keep_global_transform,
-					"node_owner": move_target.owner,
-					"node_name": String(move_target.name),
-					"node_type": move_target.get_class(),
-					"old_index": move_target.get_index()
-				})
-			_:
-				return {"error": "Unsupported operation type: " + operation_type}
-
-	var label: String = str(params.get("label", "Batch Scene Node Edits")).strip_edges()
-	if label.is_empty():
-		label = "Batch Scene Node Edits"
-
-	var undo_redo: EditorUndoRedoManager = editor_interface.get_editor_undo_redo()
-	if not undo_redo:
+	var history: EditorUndoRedoManager = editor.get_editor_undo_redo()
+	if not history:
 		return {"error": "Editor UndoRedo is not available"}
 
-	undo_redo.create_action(label)
-	var result_operations: Array = []
-	for prepared in prepared_operations:
-		if prepared["type"] == "create":
-			var created_parent: Node = prepared["parent"]
-			var created_node: Node = prepared["node"]
-			undo_redo.add_do_method(created_parent, "add_child", created_node)
-			undo_redo.add_do_method(created_node, "set_owner", scene_root)
-			undo_redo.add_undo_method(created_parent, "remove_child", created_node)
-			result_operations.append({
-				"type": "create",
-				"node_path": _append_child_path(_make_friendly_path(created_parent, scene_root), prepared["node_name"]),
-				"node_type": prepared["node_type"]
-			})
-		else:
-			match String(prepared["type"]):
-				"delete":
-					var deleted_parent: Node = prepared["parent"]
-					var deleted_node: Node = prepared["node"]
-					var deleted_snapshot: Node = prepared["node_snapshot"]
-					undo_redo.add_do_method(deleted_parent, "remove_child", deleted_node)
-					undo_redo.add_undo_method(deleted_parent, "add_child", deleted_snapshot)
-					undo_redo.add_undo_method(deleted_snapshot, "set_owner", prepared["node_owner"])
-					undo_redo.add_undo_method(deleted_parent, "move_child", deleted_snapshot, prepared["node_index"])
-					result_operations.append({
-						"type": "delete",
-						"node_path": prepared["node_path"],
-						"node_type": prepared["node_type"]
-					})
-				"rename":
-					var renamed_node: Node = prepared["node"]
-					undo_redo.add_do_property(renamed_node, "name", prepared["new_name"])
-					undo_redo.add_undo_property(renamed_node, "name", prepared["old_name"])
-					var renamed_parent_path: String = _make_friendly_path(renamed_node.get_parent(), scene_root)
-					result_operations.append({
-						"type": "rename",
-						"old_node_path": prepared["node_path"],
-						"node_path": _append_child_path(renamed_parent_path, prepared["new_name"]),
-						"old_name": prepared["old_name"],
-						"new_name": prepared["new_name"],
-						"node_type": prepared["node_type"]
-					})
-				"move":
-					var moved_node: Node = prepared["node"]
-					var old_parent_ref: Node = prepared["old_parent"]
-					var new_parent_ref: Node = prepared["new_parent"]
-					var preserve_global: bool = bool(prepared["keep_global_transform"])
-					undo_redo.add_do_method(moved_node, "reparent", new_parent_ref, preserve_global)
-					undo_redo.add_do_method(moved_node, "set_owner", prepared["node_owner"])
-					undo_redo.add_undo_method(moved_node, "reparent", old_parent_ref, preserve_global)
-					undo_redo.add_undo_method(moved_node, "set_owner", prepared["node_owner"])
-					undo_redo.add_undo_method(old_parent_ref, "move_child", moved_node, prepared["old_index"])
-					var friendly_new_parent_path: String = _make_friendly_path(new_parent_ref, scene_root)
-					result_operations.append({
-						"type": "move",
-						"old_node_path": prepared["node_path"],
-						"node_path": _append_child_path(friendly_new_parent_path, prepared["node_name"]),
-						"new_parent_path": friendly_new_parent_path,
-						"node_type": prepared["node_type"]
-					})
-	undo_redo.commit_action()
-	editor_interface.mark_scene_as_unsaved()
+	# Plan the whole action without mutating the live editor tree.
+	var paths: Dictionary = {}
+	_index_batch_nodes(scene, ".", paths)
+	var created: Array[Node] = []
+	var edits: Array[Dictionary] = []
+	var error: String = ""
+	for raw in operations:
+		if not raw is Dictionary:
+			error = "Each operation entry must be an object"
+			break
+		var plan: Dictionary = _plan_batch_edit(raw, scene, paths)
+		if plan.has("error"):
+			error = plan["error"]
+			break
+		edits.append(plan)
+		if plan["type"] == "create":
+			created.append(plan["node"])
+	if not error.is_empty():
+		for node in created:
+			node.free()
+		return {"error": error, "operation_index": edits.size()}
 
-	return {
-		"status": "success",
-		"label": label,
-		"operation_count": result_operations.size(),
-		"operations": result_operations
-	}
+	var label: String = str(params.get("label", "")).strip_edges()
+	if label.is_empty():
+		label = "Batch Scene Node Edits"
+	# The editor's history normally runs undo calls in registration order.
+	# Reverse this transaction so a child is undone before its new parent.
+	history.create_action(label, UndoRedo.MERGE_DISABLE, scene, true)
+	var result: Array[Dictionary] = []
+	for edit in edits:
+		var node: Node = edit["node"]
+		var info: Dictionary = {"type": edit["type"], "node_type": node.get_class()}
+		if edit.has("after"):
+			info["node_path"] = _append_child_path("/root/" + scene.name, edit["after"])
+		if edit.has("before"):
+			info["old_node_path"] = _append_child_path("/root/" + scene.name, edit["before"])
+		match edit["type"]:
+			"create":
+				history.add_do_method(self, "_batch_add", edit["parent"], node, scene)
+				history.add_undo_method(edit["parent"], "remove_child", node)
+				history.add_do_reference(node)
+			"delete":
+				info["node_path"] = info["old_node_path"]
+				history.add_do_method(self, "_batch_remove", edit)
+				history.add_undo_method(self, "_batch_restore", edit)
+				if not created.has(node):
+					history.add_undo_reference(node)
+			"rename":
+				info["old_name"] = edit["before"].get_file()
+				info["new_name"] = edit["after"].get_file()
+				history.add_do_property(node, "name", info["new_name"])
+				history.add_undo_property(node, "name", info["old_name"])
+			"move":
+				var parent_path: String = edit["after"].get_base_dir()
+				info["new_parent_path"] = "/root/" + scene.name if parent_path.is_empty() \
+					else _append_child_path("/root/" + scene.name, parent_path)
+				history.add_do_method(self, "_batch_move", edit, false)
+				history.add_undo_method(self, "_batch_move", edit, true)
+		result.append(info)
+	history.commit_action()
+	editor.mark_scene_as_unsaved()
+	return {"status": "success", "label": label, "operation_count": result.size(), "operations": result}
+
+func _index_batch_nodes(node: Node, path: String, paths: Dictionary) -> void:
+	paths[path] = node
+	for child in node.get_children():
+		_index_batch_nodes(child, _batch_join(path, child.name), paths)
+
+func _batch_join(parent: String, child: String) -> String:
+	return child if parent == "." else parent.path_join(child)
+
+func _batch_path(path: String, scene: Node) -> String:
+	var friendly: String = "/root/" + scene.name
+	var actual: String = str(scene.get_path())
+	if path in ["/root", friendly, actual, String(scene.name), "."]:
+		return "."
+	if path.begins_with(actual + "/"):
+		return path.substr(actual.length() + 1)
+	if path.begins_with(friendly + "/"):
+		return path.substr(friendly.length() + 1)
+	return path.trim_prefix("/root/").trim_prefix("./")
+
+func _plan_batch_edit(op: Dictionary, scene: Node, paths: Dictionary) -> Dictionary:
+	var kind: String = str(op.get("type", "")).strip_edges().to_lower()
+	if kind == "create":
+		var parent_path: String = _batch_path(str(op.get("parent_path", "")), scene)
+		var node_type: String = str(op.get("node_type", "Node"))
+		var node_name: String = str(op.get("node_name", "NewNode"))
+		if not paths.has(parent_path):
+			return {"error": "Parent node not found: " + str(op.get("parent_path", ""))}
+		if node_name.is_empty() or node_name != node_name.validate_node_name() or node_name in [".", ".."]:
+			return {"error": "Invalid node name: " + node_name}
+		var next_path: String = _batch_join(parent_path, node_name)
+		if paths.has(next_path):
+			return {"error": "Node name already exists: " + next_path}
+		var type_error: String = _node_type_error(node_type)
+		if not type_error.is_empty():
+			return {"error": type_error}
+		var node: Node = ClassDB.instantiate(node_type) as Node
+		if not node:
+			return {"error": "Cannot instantiate node type: " + node_type}
+		node.name = node_name
+		paths[next_path] = node
+		return {"type": kind, "parent": paths[parent_path], "node": node, "after": next_path}
+	if kind not in ["delete", "rename", "move"]:
+		return {"error": "Unsupported operation type: " + kind}
+	var path: String = _batch_path(str(op.get("node_path", "")), scene)
+	if path == "." or not paths.has(path):
+		return {"error": "Target must be a child of the edited scene: " + str(op.get("node_path", ""))}
+	var parent: String = path.get_base_dir()
+	if parent.is_empty():
+		parent = "."
+	var plan: Dictionary = {"type": kind, "before": path, "node": paths[path], "parent": paths[parent]}
+	var destination: String = ""
+	if kind == "rename":
+		var new_name: String = str(op.get("new_name", "")).strip_edges()
+		if new_name.is_empty() or new_name != new_name.validate_node_name() or new_name in [".", ".."]:
+			return {"error": "Invalid node name: " + new_name}
+		destination = _batch_join(parent, new_name)
+	elif kind == "move":
+		var new_parent: String = _batch_path(str(op.get("new_parent_path", "")), scene)
+		if not paths.has(new_parent) or new_parent == path or new_parent.begins_with(path + "/"):
+			return {"error": "Invalid move destination: " + new_parent}
+		destination = _batch_join(new_parent, path.get_file())
+		plan["new_parent"] = paths[new_parent]
+		plan["keep_global_transform"] = bool(op.get("keep_global_transform", true))
+	if not destination.is_empty():
+		if destination != path and paths.has(destination):
+			return {"error": "Node name already exists: " + destination}
+		plan["after"] = destination
+	for old_path: String in paths.keys():
+		if old_path == path or old_path.begins_with(path + "/"):
+			var member: Node = paths[old_path]
+			paths.erase(old_path)
+			if not destination.is_empty():
+				paths[destination + old_path.substr(path.length())] = member
+	return plan
+
+func _batch_add(parent: Node, node: Node, scene: Node) -> void:
+	parent.add_child(node, true)
+	node.owner = scene
+
+func _batch_owners(node: Node, owners: Dictionary) -> void:
+	if node.owner != null:
+		owners[node] = node.owner
+	for child in node.get_children():
+		_batch_owners(child, owners)
+
+func _batch_restore_owners(owners: Dictionary) -> void:
+	for node: Node in owners:
+		var previous_owner: Node = owners[node]
+		if previous_owner.is_ancestor_of(node):
+			node.owner = previous_owner
+
+func _batch_remove(edit: Dictionary) -> void:
+	var node: Node = edit["node"]
+	edit["index"] = node.get_index()
+	var owners: Dictionary = {}
+	_batch_owners(node, owners)
+	edit["owners"] = owners
+	node.get_parent().remove_child(node)
+
+func _batch_restore(edit: Dictionary) -> void:
+	var parent: Node = edit["parent"]
+	var node: Node = edit["node"]
+	parent.add_child(node, true)
+	parent.move_child(node, edit["index"])
+	_batch_restore_owners(edit["owners"])
+
+func _batch_move(edit: Dictionary, reverse: bool) -> void:
+	var node: Node = edit["node"]
+	var parent: Node = edit["parent"] if reverse else edit["new_parent"]
+	if not reverse:
+		edit["index"] = node.get_index()
+		var owners: Dictionary = {}
+		_batch_owners(node, owners)
+		edit["owners"] = owners
+	if node.get_parent() != parent:
+		node.reparent(parent, edit["keep_global_transform"])
+	if reverse:
+		parent.move_child(node, edit["index"])
+	_batch_restore_owners(edit["owners"])
 
 func _register_audit_scene_node_persistence(server_core: RefCounted) -> void:
 	server_core.register_tool(

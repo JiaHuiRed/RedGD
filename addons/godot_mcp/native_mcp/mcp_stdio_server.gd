@@ -10,7 +10,12 @@ extends McpTransportBase
 # ==============================================================================
 
 ## 是否正在运行
+const READ_BYTES: int = 16 * 1024
+const MAX_LINE_BYTES: int = 4 * 1024 * 1024
+const RELAY_PREFIX: String = "@REDGD_RPC@ "
+
 var _active: bool = false
+var _relay_stdout: bool = false
 
 ## stdin 监听线程
 var _thread: Thread = null
@@ -39,13 +44,20 @@ func set_log_callback(callback: Callable) -> void:
 ## 启动 stdio 传输层
 ## @returns: bool - 启动成功返回 true，失败返回 false
 func start() -> bool:
+	if _active:
+		return true
 	_active = true
+	_relay_stdout = OS.has_environment("REDGD_STDIO_RELAY")
 	
 	# 确保 stdout 及时刷新
 	ProjectSettings.set_setting("application/run/flush_stdout_on_print", true)
 	
 	_thread = Thread.new()
-	_thread.start(_stdin_listen_loop)
+	var err: Error = _thread.start(_stdin_listen_loop)
+	if err != OK:
+		_active = false
+		_thread = null
+		return false
 	
 	server_started.emit()
 	if _log_callback.is_valid():
@@ -61,7 +73,7 @@ func stop() -> void:
 	_active = false
 	
 	# 等待线程结束
-	if _thread and _thread.is_alive():
+	if _thread and _thread.is_started():
 		_thread.wait_to_finish()
 		_thread = null
 	
@@ -87,53 +99,62 @@ func is_running() -> bool:
 
 ## stdin 监听循环（在独立线程中运行）
 func _stdin_listen_loop() -> void:
-	if _log_callback.is_valid():
-		_log_callback.call("DEBUG", "Listen loop started")
-	
+	var line := PackedByteArray()
+	var discarding: bool = false
+	# Unix uses fread: without the relay a short request must not wait for
+	# unrelated bytes to fill a large buffer.
+	var read_size: int = READ_BYTES if _relay_stdout else 1
 	while _active:
-		# 从 stdin 读取数据
-		var input: String = OS.read_string_from_stdin()
-		
-		if not input.is_empty():
-			# 解析消息
-			_parse_and_queue_message(input)
-		
-		# 避免 CPU 占用过高
-		OS.delay_msec(10)
-	
-	if _log_callback.is_valid():
-		_log_callback.call("DEBUG", "Listen loop stopped")
+		var input: PackedByteArray = OS.read_buffer_from_stdin(read_size)
+		if input.is_empty():
+			OS.delay_msec(10)
+			continue
+		var start: int = 0
+		for index in input.size():
+			if input[index] != 10:
+				continue
+			if not discarding:
+				if line.size() + index - start <= MAX_LINE_BYTES:
+					if index > start:
+						line.append_array(input.slice(start, index))
+					if not line.is_empty():
+						_parse_and_queue_message(line)
+				else:
+					_queue_oversize_error()
+			line.clear()
+			discarding = false
+			start = index + 1
+		if not discarding and start < input.size():
+			if line.size() + input.size() - start <= MAX_LINE_BYTES:
+				line.append_array(input.slice(start))
+			else:
+				_queue_oversize_error()
+				discarding = true
+				line.clear()
 
-## 解析并队列消息
-## @param raw_input: String - 从 stdin 读取的原始字符串
-func _parse_and_queue_message(raw_input: String) -> void:
-	var lines: PackedStringArray = raw_input.split("\n")
-	
-	for line in lines:
-		if line.is_empty():
-			continue
-		
-		var json: JSON = JSON.new()
-		var parse_result: Error = json.parse(line)
-		
-		if parse_result != OK:
-			if _log_callback.is_valid():
-				_log_callback.call("ERROR", "JSON parse error: " + json.get_error_message())
-			call_deferred("_emit_error", null, MCPTypes.ERROR_PARSE_ERROR, "Failed to parse JSON input", line)
-			continue
-		
-		var message: Dictionary = json.get_data()
-		
-		# 线程安全：使用互斥锁保护消息队列
-		_mutex.lock()
-		_message_queue.append(message)
-		_mutex.unlock()
-		
-		# 在主线程中处理消息（确保线程安全）
-		call_deferred("_process_next_message")
-	
-	# 处理响应队列
-	call_deferred("_process_response_queue")
+func _queue_oversize_error() -> void:
+	call_deferred("_emit_error", null, MCPTypes.ERROR_INVALID_REQUEST,
+		"Stdio request exceeds the %d-byte line limit" % MAX_LINE_BYTES)
+
+func _parse_and_queue_message(bytes: PackedByteArray) -> void:
+	if bytes.is_empty():
+		return
+	# Decode only a complete line: a multibyte codepoint can span separate pipe reads.
+	var line: String = bytes.get_string_from_utf8().strip_edges()
+	if line.is_empty():
+		return
+	var json := JSON.new()
+	if json.parse(line) != OK:
+		call_deferred("_emit_error", null, MCPTypes.ERROR_PARSE_ERROR, "Failed to parse JSON input")
+		return
+	var value: Variant = json.get_data()
+	if not value is Dictionary:
+		call_deferred("_emit_error", null, MCPTypes.ERROR_INVALID_REQUEST, "Expected a JSON-RPC request object")
+		return
+	_mutex.lock()
+	_message_queue.append(value)
+	_mutex.unlock()
+	call_deferred("_process_next_message")
 
 ## 处理下一个消息
 func _process_next_message() -> void:
@@ -174,7 +195,7 @@ func _send_response(response: Dictionary) -> void:
 		_log_callback.call("DEBUG", "Sending response: " + json_string)
 	
 	# 输出到 stdout
-	print(json_string)
+	print((RELAY_PREFIX if _relay_stdout else "") + json_string)
 
 ## 发送错误响应
 ## @param id: Variant - 请求 ID
@@ -191,7 +212,7 @@ func send_raw_message(message: Dictionary) -> void:
 	var json_string: String = JSON.stringify(message)
 	if _log_callback.is_valid():
 		_log_callback.call("DEBUG", "Sending raw message: " + json_string)
-	print(json_string)
+	print((RELAY_PREFIX if _relay_stdout else "") + json_string)
 
 ## 队列响应（供外部调用）
 ## @param response: Dictionary - JSON-RPC 响应
@@ -204,4 +225,5 @@ func queue_response(response: Dictionary) -> void:
 
 ## 在主线程中发送错误信号（线程安全）
 func _emit_error(id: Variant, code: int, message: String, data: Variant = null) -> void:
-	server_error.emit("JSON parse error: " + message)
+	send_raw_message(MCPTypes.create_error_response(id, code, message, data))
+	server_error.emit(message)

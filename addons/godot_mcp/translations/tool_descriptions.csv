@@ -50,7 +50,7 @@ create_node,,Create a new node in the Godot scene tree. Returns the node path an
 delete_node,,Delete a node from the Godot scene tree. This operation is destructive and cannot be undone.,从 Godot 场景树中删除节点。此操作是破坏性的，无法撤销。
 update_node_property,,Update a property of a specific node. Supports common property types with automatic type conversion.,更新特定节点的属性。支持常见属性类型并自动进行类型转换。
 batch_update_node_properties,,Update multiple node properties inside one editor UndoRedo action. Useful for transaction-style scene edits that should undo in a single step.,在一个编辑器 UndoRedo 操作中更新多个节点属性。适用于需要在单步中撤销的事务式场景编辑。
-batch_scene_node_edits,,Apply multiple create/delete scene node edits inside one editor UndoRedo action so the full structure change undoes in a single step.,在单个编辑器 UndoRedo 操作中应用多个创建/删除场景节点编辑，使整个结构变更可在单步中撤销。
+batch_scene_node_edits,,Apply ordered create/delete/rename/move scene edits in one Editor UndoRedo action; later operations may reference earlier paths.,在一次可撤销操作中按顺序创建、删除、重命名或移动节点；后续步骤可引用前面的路径。
 batch_get_node_properties,,"Read the properties of multiple nodes in a single call. Returns one result entry per requested node path, reducing round trips when inspecting several nodes.",在一次调用中读取多个节点的属性。每个请求的节点路径返回一个结果项，减少检查多个节点时的往返次数。
 batch_connect_signals,,"Connect multiple node signals in a single call. Returns one result entry per requested connection, reducing round trips when wiring several signals.",在一次调用中连接多个节点信号。每个请求的连接返回一个结果项，减少连接多个信号时的往返次数。
 get_node_properties,,Get all properties of a specific node in the scene tree.,获取场景树中特定节点的所有属性。

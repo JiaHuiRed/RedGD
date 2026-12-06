@@ -2896,19 +2896,24 @@ func _tool_assert_runtime_condition(params: Dictionary) -> Dictionary:
 	}
 
 func _compare_values(actual: String, expected: String, operator: String) -> bool:
+	var numeric: bool = actual.is_valid_float() and expected.is_valid_float()
 	match operator:
-		"eq":
-			return actual == expected
-		"ne":
-			return actual != expected
+		"eq", "ne":
+			var equal: bool = actual == expected
+			if numeric and not equal:
+				if actual.is_valid_int() and expected.is_valid_int():
+					equal = actual.to_int() == expected.to_int()
+				else:
+					equal = actual.to_float() == expected.to_float()
+			return equal if operator == "eq" else not equal
 		"gt":
-			return float(actual) > float(expected)
+			return numeric and actual.to_float() > expected.to_float()
 		"gte":
-			return float(actual) >= float(expected)
+			return numeric and actual.to_float() >= expected.to_float()
 		"lt":
-			return float(actual) < float(expected)
+			return numeric and actual.to_float() < expected.to_float()
 		"lte":
-			return float(actual) <= float(expected)
+			return numeric and actual.to_float() <= expected.to_float()
 	return false
 
 func _register_play_and_verify(server_core: RefCounted) -> void:
@@ -2918,6 +2923,23 @@ func _register_play_and_verify(server_core: RefCounted) -> void:
 		{
 			"type": "object",
 			"properties": {
+				"launch": {
+					"type": "object",
+					"description": "Optional owned game session. Refuses to replace a game that is already running.",
+					"properties": {
+						"scene_path": {"type": "string"},
+						"window_mode": {"type": "string", "enum": ["standalone", "editor_default"], "default": "standalone"},
+						"allow_window": {"type": "boolean", "default": false},
+						"keep_running": {"type": "boolean", "default": false}
+					},
+					"required": ["scene_path"]
+				},
+				"spawn": {
+					"type": "object",
+					"description": "Before the input steps, place an actor at a same-dimension Marker2D/Marker3D in the running scene.",
+					"properties": {"actor_path": {"type": "string"}, "marker_path": {"type": "string"}},
+					"required": ["actor_path", "marker_path"]
+				},
 				"steps": {
 					"type": "array",
 					"description": "Ordered input steps. Each step may set 'action' (InputMap action name) with optional 'pressed'/'strength', or 'event' (structured InputEvent payload). Optional per-step 'wait_ms' (wall-clock) or 'wait_frames' pauses after the input, and 'screenshot' captures a frame after the wait. When deterministic=true, 'wait_frames' advances exactly that many frames inside the game (and is sampled into the trajectory); if a step ALSO sets 'wait_ms' it is applied afterwards as an extra real-time settle that is not frame-stepped or sampled, so prefer using only one of the two per step.",
@@ -2949,6 +2971,56 @@ func _register_play_and_verify(server_core: RefCounted) -> void:
 	)
 
 func _tool_play_and_verify(params: Dictionary) -> Dictionary:
+	var launch: Variant = params.get("launch")
+	var spawn: Variant = params.get("spawn")
+	if spawn != null and (not spawn is Dictionary or str(spawn.get("actor_path", "")).is_empty()
+			or str(spawn.get("marker_path", "")).is_empty()):
+		return {"error": "spawn requires actor_path and marker_path."}
+	if launch == null:
+		return await _verify_running_scene(params, spawn)
+	if not launch is Dictionary or str(launch.get("scene_path", "")).is_empty():
+		return {"error": "launch requires a scene_path."}
+	if params.has("session_id"):
+		return {"error": "Use either launch or session_id, not both."}
+	var editor_tools: RefCounted = preload("res://addons/godot_mcp/tools/editor_tools_native.gd").new()
+	editor_tools.initialize(_get_editor_interface())
+	var launch_params: Dictionary = launch.duplicate()
+	launch_params["window_mode"] = launch.get("window_mode", "standalone")
+	var bridge: RefCounted = _get_debugger_bridge()
+	var baseline: int = int(bridge.get_message_sequence()) if bridge else 0
+	var started: Dictionary = await editor_tools._tool_run_project(launch_params)
+	if started.get("status") != "success":
+		return {"status": "failed", "passed": false, "phase": "launch", "launch": started,
+			"error": started.get("error", "Could not start the game.")}
+	var scenario: Dictionary = params.duplicate()
+	scenario["_launch_baseline"] = baseline
+	var result: Dictionary = await _verify_running_scene(scenario, spawn) if started.get("probe_ready", false) else {
+		"status": "failed", "passed": false, "phase": "launch",
+		"error": "The game started but its runtime probe did not become ready. Install the probe and relaunch.",
+	}
+	result["launch"] = started
+	if not launch.get("keep_running", false):
+		result["stop"] = await editor_tools._tool_stop_project(launch_params)
+		if result["stop"].get("status") != "success":
+			result["status"] = "failed"
+			result["passed"] = false
+	return result
+
+func _verify_running_scene(params: Dictionary, spawn: Variant) -> Dictionary:
+	var placement: Dictionary = {}
+	if spawn != null:
+		placement = await _request_runtime_probe_poll("place_at_marker",
+			[spawn["actor_path"], spawn["marker_path"]], ["mcp:actor_spawned"], params,
+			{"actor_path": spawn["actor_path"], "marker_path": spawn["marker_path"]})
+		if placement.get("status") != "success" or placement.get("stale", false):
+			return {"status": "failed", "passed": false, "phase": "spawn", "spawn": placement,
+				"error": placement.get("error", "Could not place the actor at the spawn marker.")}
+	var result: Dictionary = await _run_play_and_verify(params)
+	if not placement.is_empty():
+		result["spawn"] = placement
+	return result
+
+func _run_play_and_verify(params: Dictionary) -> Dictionary:
 	var steps: Array = params.get("steps", []) if params.get("steps", []) is Array else []
 	var assertions: Array = params.get("assertions", []) if params.get("assertions", []) is Array else []
 	var deterministic: bool = bool(params.get("deterministic", false))
@@ -2979,7 +3051,7 @@ func _tool_play_and_verify(params: Dictionary) -> Dictionary:
 	var bridge: RefCounted = _get_debugger_bridge()
 	var error_baseline_sequence: int = 0
 	if bridge and bridge.has_method("get_message_sequence"):
-		error_baseline_sequence = int(bridge.get_message_sequence())
+		error_baseline_sequence = int(params.get("_launch_baseline", bridge.get_message_sequence()))
 
 	var errors: Array = []
 	var screenshots: Array = []

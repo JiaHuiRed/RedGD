@@ -22,11 +22,7 @@ static func http_config(port: int, auth_token: String = "") -> String:
 	var root: Dictionary = {"mcpServers": {SERVER_KEY: server}}
 	return JSON.stringify(root, "\t", false)
 
-## stdio transport — for command-based clients (e.g. Claude Desktop) that launch
-## the server as a child process. Mirrors the launch flags the plugin parses:
-## `--mcp-server --mcp-transport=stdio` passed as user args after `--`.
-## `--editor` is required: the server is an EditorPlugin whose _enter_tree()
-## (where --mcp-server is detected) only runs when the editor is loaded.
+## The relay keeps Godot editor logs away from the client JSON-RPC stream.
 static func stdio_config(godot_executable: String, project_path: String) -> String:
 	var exe: String = godot_executable.strip_edges()
 	if exe.is_empty():
@@ -35,19 +31,10 @@ static func stdio_config(godot_executable: String, project_path: String) -> Stri
 	if proj.is_empty():
 		proj = "/absolute/path/to/your/godot/project"
 	var server: Dictionary = {
-		"command": exe,
-		"args": [
-			"--editor",
-			"--headless",
-			"--path",
-			proj,
-			"--",
-			"--mcp-server",
-			"--mcp-transport=stdio",
-		],
+		"command": "python" if OS.get_name() == "Windows" else "python3",
+		"args": [proj.path_join("addons/godot_mcp/redgd_stdio.py"), "--godot", exe, "--path", proj],
 	}
-	var root: Dictionary = {"mcpServers": {SERVER_KEY: server}}
-	return JSON.stringify(root, "\t", false)
+	return JSON.stringify({"mcpServers": {SERVER_KEY: server}}, "\t", false)
 
 ## Normalizes a public base URL: trims whitespace and any trailing slashes so
 ## the `/mcp` endpoint can be appended cleanly.
